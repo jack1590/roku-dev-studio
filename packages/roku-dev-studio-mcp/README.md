@@ -139,9 +139,9 @@ The same multi-model review as Dev Studio's PR Reviews tab, for a GitHub PR or f
 | --- | --- | --- |
 | `review_start` | live | Start a review of `repo` + `number`, or of the branch checked out at `path` (diffed against a fresh copy of `base`, default the open PR's base, else origin/HEAD). Re-reviews only new commits unless `full: true`; a branch with an open PR also re-checks what that PR's review left open. Before a PR exists, pass a draft `title` and `description` (or `descriptionFile`, an absolute path to a markdown file). Returns a `jobId`. |
 | `review_status` | live | Progress of a review; poll about every 30 s until `done` or `failed`. |
-| `review_get` | live | Findings with severity, confidence, location and the draft GitHub comment exactly as it would post, plus the overall comment, CI checks, and the review's `headSha` and `finishedAt`. |
+| `review_get` | live | Findings with severity, confidence, location and the draft GitHub comment exactly as it would post, plus the overall comment, CI checks, the review's `headSha` and `finishedAt`, and `lastFullSha`. Pass `headSha` to read the saved review of an earlier head. |
 | `review_post` | live | Post the finding ids the user approved to the PR. Needs `headSha` and `finishedAt` from `review_get` and a posting key (see below). Never posts free text, local reviews, or your own PRs. |
-| `review_list` | live | Saved and in-progress PR reviews with their `jobId`s. |
+| `review_list` | live | Saved and in-progress PR reviews with their `jobId`s and `shas`: every head with a saved review. |
 
 **Posting key.** `review_post` writes to GitHub, so it needs a second secret on top of the bridge token. Generate one in Dev Studio → Settings → MCP Server → Posting key, then add it only to the clients that may post:
 

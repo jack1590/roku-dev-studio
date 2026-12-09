@@ -114,3 +114,57 @@ export function fileInventory(budgeted: BudgetedDiff): string {
     .map((f) => `- ${f.path} (+${f.additions} −${f.deletions})${f.included === 'full' ? '' : f.included === 'truncated' ? ' [diff truncated]' : ` [not in diff: ${f.reason}]`}`)
     .join('\n');
 }
+
+/** New-file line numbers each file's diff adds, from its hunk headers. */
+export function addedLines(diff: string): Map<string, Set<number>> {
+  const out = new Map<string, Set<number>>();
+  for (const file of splitDiff(diff)) {
+    const lines = new Set<number>();
+    let next = 0;
+    for (const line of file.text.split('\n')) {
+      const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+      if (hunk) next = parseInt(hunk[1], 10);
+      else if (!next || line.startsWith('+++') || line.startsWith('---') || line.startsWith('\\')) continue;
+      else if (line.startsWith('+')) lines.add(next++);
+      else if (!line.startsWith('-')) next++;
+    }
+    if (lines.size) out.set(file.path, lines);
+  }
+  return out;
+}
+
+/** Named BrightScript functions and subs past `limit` lines that contain one of `changed`. Anonymous ones nest inside; interface signatures are skipped. */
+export function longFunctions(text: string, changed: Set<number>, limit = 50): { name: string; start: number; end: number; lines: number }[] {
+  const out: { name: string; start: number; end: number; lines: number }[] = [];
+  let open: { name: string; start: number } | null = null;
+  let depth = 0;
+  let inInterface = false;
+  text.split('\n').forEach((line, i) => {
+    const n = i + 1;
+    const code = line.replace(/'.*$/, '');
+    if (!open && /^\s*interface\b/i.test(code)) inInterface = true;
+    if (inInterface) {
+      if (/^\s*end\s*interface\b/i.test(code)) inInterface = false;
+      return;
+    }
+    const named = /^\s*(?:(?:public|private|protected|override)\s+)*(?:function|sub)\s+([A-Za-z_]\w*)\s*\(/i.exec(code);
+    if (!open && named) {
+      open = { name: named[1], start: n };
+      depth = 0;
+      return;
+    }
+    if (!open) return;
+    if (/\b(function|sub)\s*\(/i.test(code)) depth++;
+    if (/\bend\s*(function|sub)\b/i.test(code)) {
+      if (depth > 0) {
+        depth--;
+        return;
+      }
+      const { name, start } = open;
+      const lines = n - start + 1;
+      if (lines > limit && [...changed].some((c) => c >= start && c <= n)) out.push({ name, start, end: n, lines });
+      open = null;
+    }
+  });
+  return out;
+}

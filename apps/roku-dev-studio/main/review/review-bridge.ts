@@ -15,7 +15,7 @@ import { listProjectRecords } from '../ipc/project-handlers';
 import { getPostKey } from '../mcp-post-key';
 import { getLocalReview, startLocalReview } from './local-review';
 import { readPostingState, startPosting } from './review-posting';
-import { getReviewSummary, listReviews, readStored, startReview, type ReviewSummary } from './review-service';
+import { getReviewSummary, listReviews, readStored, readStoredAt, startReview, type ReviewSummary } from './review-service';
 
 export type RouteResult = { status: number; body: unknown };
 
@@ -45,6 +45,7 @@ function resultBody(result: ReviewResult) {
     ticket: result.context.ticket ? `${result.context.ticket.key}: ${result.context.ticket.summary}` : (result.context.ticketNote ?? 'none'),
     ...(result.ci ? { ci: result.ci } : {}),
     ...(result.incremental ? { incremental: result.incremental } : {}),
+    ...(result.lastFullSha ? { lastFullSha: result.lastFullSha } : {}),
     ...(result.context.descriptionSource ? { descriptionSource: result.context.descriptionSource } : {}),
   };
 }
@@ -73,6 +74,15 @@ export async function reviewRoute(pathname: string, body: Record<string, unknown
     const jobId = str(body.jobId) ?? '';
     const id = parseJobId(jobId);
     if (!id) return { status: 400, body: { error: 'Unknown jobId.' } };
+    // review_get only: an earlier head's saved result instead of the latest.
+    const at = pathname === '/review/get' ? str(body.headSha) : undefined;
+    if (id.kind === 'pr' && at) {
+      // The latest file holds dismissals made since; the per-sha copy is only for earlier heads.
+      const latest = readStored(id.projectId, id.repo, id.number);
+      const stored = latest?.result.headSha === at ? latest : readStoredAt(id.projectId, id.repo, id.number, at);
+      if (!stored) return { status: 404, body: { error: `No saved review of this PR at ${at}. review_list shows the saved heads.` } };
+      return { status: 200, body: { jobId, kind: 'pr', repo: id.repo, number: id.number, title: stored.title, url: stored.url, ...resultBody(stored.result), findings: draftView(stored.result, readPostingState(id.projectId, id.repo, id.number)) } };
+    }
     if (id.kind === 'pr') {
       const summary = getReviewSummary(id.projectId, id.repo, id.number);
       if (!summary) return { status: 404, body: { error: 'No review for this PR yet. Call review_start.' } };
@@ -84,8 +94,8 @@ export async function reviewRoute(pathname: string, body: Record<string, unknown
         body: { jobId, kind: 'pr', repo: id.repo, number: id.number, title: stored.title, url: stored.url, ...resultBody(stored.result), findings: draftView(stored.result, readPostingState(id.projectId, id.repo, id.number)) },
       };
     }
-    const local = getLocalReview(id.projectId, id.repo, id.branch);
-    if (!local) return { status: 404, body: { error: 'No review for this branch yet. Call review_start.' } };
+    const local = getLocalReview(id.projectId, id.repo, id.branch, at);
+    if (!local) return { status: 404, body: { error: at ? `No saved review of this branch at ${at}.` : 'No review for this branch yet. Call review_start.' } };
     if (pathname === '/review/status') return { status: 200, body: statusBody(jobId, local.summary) };
     if (!local.result) return { status: 409, body: { error: `The review is ${local.summary.status}, not done yet.`, status: statusBody(jobId, local.summary) } };
     return {
@@ -117,7 +127,7 @@ export async function reviewRoute(pathname: string, body: Record<string, unknown
   if (pathname === '/review/list') {
     const projectId = str(body.projectId);
     const projects = listProjectRecords().filter((p) => !projectId || p.id === projectId);
-    const reviews = projects.flatMap((p) => listReviews(p.id)).map((s) => ({ ...statusBody(prJobId(s), s), repo: s.repo, number: s.number, posting: s.posting }));
+    const reviews = projects.flatMap((p) => listReviews(p.id)).map((s) => ({ ...statusBody(prJobId(s), s), repo: s.repo, number: s.number, posting: s.posting, ...(s.shas?.length ? { shas: s.shas } : {}) }));
     return { status: 200, body: { reviews } };
   }
 

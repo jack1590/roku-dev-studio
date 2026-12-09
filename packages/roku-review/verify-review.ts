@@ -3,9 +3,9 @@
  * bucket rules (issue / needs-device / noted / dismissed). Run with `npm run verify -w roku-dev-studio-review`.
  */
 import assert from 'node:assert/strict';
-import { budgetDiff, fileInventory, splitDiff } from './diff';
+import { addedLines, budgetDiff, fileInventory, longFunctions, splitDiff } from './diff';
 import { extractJson } from './agent';
-import { classify, isPermanentFailure, mergeFindings, runReview } from './review';
+import { classify, isPermanentFailure, lensPlan, mergeFindings, runReview } from './review';
 import { estimateCents } from './pricing';
 import { adfToText, ticketKeyCandidates } from './jira';
 import { detectBuild, parseJsonc, projectFolders } from './build-detect';
@@ -13,9 +13,9 @@ import { excerptConsole, makeRedactor, testResult, TEST_FILE } from './device';
 import { applyDismissals, dismissalPromptBlock, matchDismissal, type Dismissal } from './suppressions';
 import type { ReviewFinding } from './review';
 import { discussionPromptBlock, toThreads } from './discussion';
-import { clipDescription } from './prompts';
+import { clipDescription, judgePrompt, reviewerPrompt, type PromptContext } from './prompts';
 import { claudeArgs, parseClaudeOutput, toAgentOutput } from './claude-cli';
-import { prepareLocalCheckout, removeLocalCheckout } from './git';
+import { cutAtHeading, isTestPath, nestedRuleFiles, prepareLocalCheckout, readStandards, removeLocalCheckout } from './git';
 import { execFileSync } from 'node:child_process';
 import { ciFindings, ciInfraFailures, ciPromptBlock, isCodeAnnotation } from './ci';
 import { mkdtempSync, mkdirSync, readdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';
@@ -435,4 +435,65 @@ async function judgeFailureChecks(): Promise<void> {
   }
 }
 
-void buildChecks().then(deviceChecks).then(localCheckoutChecks).then(judgeFailureChecks).then(() => console.log('verify-review: ok'));
+// Lens plan: tests-only swaps security for test strength; mixed adds it as a fourth lens.
+const models = { reviewer1: 'a', reviewer2: 'b', reviewer3: 'c' };
+assert.deepEqual(lensPlan(['source/a.brs'], models).map(([l]) => l), ['correctness', 'security', 'roku']);
+assert.deepEqual(lensPlan(['tests/a.spec.bs', 'tests/helpers/h.bs'], models).map(([l, m]) => `${l}:${m}`), ['correctness:a', 'tests:b', 'roku:c']);
+assert.deepEqual(lensPlan(['source/a.brs', 'source/a.spec.bs'], { reviewer1: 'a' }).map(([l, m]) => `${l}:${m}`), ['correctness:a', 'security:undefined', 'roku:undefined', 'tests:a']);
+assert.ok(isTestPath('tests/helpers/Fake.bs') && isTestPath('components/X.spec.bs') && !isTestPath('source/testing.brs'));
+
+// Nested rule files: nearest above each changed file, root left out, most-covering first.
+const present = new Set(['tests/AGENTS.md', 'tests/unit/CLAUDE.md', 'AGENTS.md']);
+assert.deepEqual(nestedRuleFiles(['tests/unit/a.bs', 'tests/unit/b.bs', 'tests/c.bs', 'source/x.brs'], (p) => present.has(p)), ['tests/AGENTS.md', 'tests/unit/CLAUDE.md']);
+assert.equal(cutAtHeading('short', 10), 'short');
+const doc = `# A\n${'a'.repeat(50)}\n## B\n${'b'.repeat(50)}`;
+assert.ok(cutAtHeading(doc, 80).startsWith(`# A\n${'a'.repeat(50)}\n…`));
+
+// Hunks to new-file lines, and long functions that contain a changed line.
+const added = addedLines('diff --git a/s.brs b/s.brs\n--- a/s.brs\n+++ b/s.brs\n@@ -1,2 +1,3 @@\n line1\n-old\n+new2\n+new3\n@@ -10 +11 @@\n+new11');
+assert.deepEqual([...added.get('s.brs')!], [2, 3, 11]);
+const brs = ['sub short()', 'end sub', 'function big(x) as integer', ...Array.from({ length: 52 }, (_, i) => (i === 5 ? '  cb = function() : return 1 : end function' : `  x = x + ${i}`)), 'end function'].join('\n');
+assert.deepEqual(longFunctions(brs, new Set([10])), [{ name: 'big', start: 3, end: 56, lines: 54 }]);
+assert.deepEqual(longFunctions(brs, new Set([1])), []);
+// One-word endfunction closes; interface signatures open nothing.
+const brs2 = ['interface I', '  function sig() as string', 'end interface', brs.replace(/\nend function$/, '\nendfunction'), 'sub after()', 'end sub'].join('\n');
+assert.deepEqual(longFunctions(brs2, new Set([13])), [{ name: 'big', start: 6, end: 59, lines: 54 }]);
+
+// Prompts: the test lens, script checks only for script files, previous findings, judge rules.
+const pctx: PromptContext = { repo: 'o/r', prNumber: 1, title: 't', body: 'b', author: 'a', baseRef: 'main', headRef: 'h', inventory: '- source/a.brs', diffNotes: [], diff: '', standards: [{ path: 'tests/AGENTS.md', text: 'rule' }], wikiBlock: '', instructions: '', commits: '- fix: thing' };
+const prev = [{ id: 'abc', title: 'Leak', detail: '', severity: 'minor', file: 'x.brs', line: 3 }];
+assert.ok(reviewerPrompt(pctx, 'tests').includes('TEST STRENGTH and ISOLATION'));
+assert.ok(!reviewerPrompt(pctx, 'correctness').includes('touches scripts or CI'));
+assert.ok(reviewerPrompt({ ...pctx, inventory: '- scripts/run.sh' }, 'security').includes('touches scripts or CI'));
+assert.ok(!reviewerPrompt({ ...pctx, inventory: '- scripts/run.sh' }, 'roku').includes('touches scripts or CI'));
+assert.ok(reviewerPrompt(pctx, 'roku', prev).includes('- abc: Leak (x.brs:3)'));
+assert.ok(reviewerPrompt(pctx, 'roku').includes('Commit messages:\n- fix: thing'));
+assert.ok(reviewerPrompt(pctx, 'roku').includes('### tests/AGENTS.md (applies to files under tests/)'));
+assert.ok(judgePrompt(pctx, []).includes('A code comment is intent, not proof'));
+
+/** readStandards: nested rule file and the doc it links to, heading cuts, no duplicate CLAUDE.md. */
+async function standardsChecks(): Promise<void> {
+  const root = mkdtempSync(join(tmpdir(), 'rds-std-'));
+  try {
+    mkdirSync(join(root, 'tests'), { recursive: true });
+    mkdirSync(join(root, 'docs'), { recursive: true });
+    writeFileSync(join(root, 'AGENTS.md'), `# Root\n${'r'.repeat(7000)}\n## Never log tokens\nnever`);
+    writeFileSync(join(root, 'CLAUDE.md'), `# Root\n${'r'.repeat(7000)}\n## Never log tokens\nnever`);
+    writeFileSync(join(root, 'tests', 'AGENTS.md'), 'Use [legacy]. See [guide](../docs/GUIDE.md) and [web](https://x.test/a.md).');
+    writeFileSync(join(root, 'docs', 'GUIDE.md'), 'guide text');
+    const got = await readStandards(root, ['tests/a.spec.bs']);
+    assert.deepEqual(got.map((f) => f.path), ['AGENTS.md', 'tests/AGENTS.md', 'docs/GUIDE.md']);
+    assert.ok(got[0].text.includes('Never log tokens'), 'a rule file is not cut at 6000 chars');
+    // A long CLAUDE.md that repeats AGENTS.md is still caught after AGENTS.md is cut, and root rules leave room.
+    const long = `# Root\n${'r'.repeat(13000)}\n## Tail\nend`;
+    writeFileSync(join(root, 'AGENTS.md'), long);
+    writeFileSync(join(root, 'CLAUDE.md'), long);
+    writeFileSync(join(root, 'bsconfig.json'), '{}');
+    assert.deepEqual((await readStandards(root, ['tests/a.spec.bs'])).map((f) => f.path), ['AGENTS.md', 'tests/AGENTS.md', 'docs/GUIDE.md', 'bsconfig.json']);
+    assert.deepEqual((await readStandards(root)).map((f) => f.path), ['AGENTS.md', 'bsconfig.json']);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+void buildChecks().then(deviceChecks).then(localCheckoutChecks).then(judgeFailureChecks).then(standardsChecks).then(() => console.log('verify-review: ok'));

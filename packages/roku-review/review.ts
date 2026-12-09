@@ -13,6 +13,7 @@ import { addCost, EMPTY_COST, extractJson, runReadOnlyAgent, type AgentBackend, 
 import { ciFindings, ciInfraFailures, type CiReport } from './ci';
 import type { TicketLookup } from './jira';
 import { judgePrompt, LENSES, reviewerPrompt, type LensId, type PromptContext } from './prompts';
+import { isTestPath, longFunctionsBlock } from './git';
 import type { DeviceReport } from './device';
 import type { Discussion } from './discussion';
 import { applyDismissals, countFindings, similar, type Dismissal } from './suppressions';
@@ -88,8 +89,13 @@ export interface ReviewResult {
   agents: AgentSummary[];
   /** The device verification, when one ran or was blocked. */
   device?: DeviceReport;
-  /** Set when only the commits since `sinceSha` were reviewed; `carried` findings were kept from that review unchanged. */
-  incremental?: { sinceSha: string; carried: number; rechecked: number };
+  /**
+   * Set when only the commits since `sinceSha` were reviewed; `carried` findings were kept from that review unchanged.
+   * `partial`: no agent ran (the new commits touched no PR file), so this is not a clean verdict on the head.
+   */
+  incremental?: { sinceSha: string; carried: number; rechecked: number; partial?: boolean };
+  /** Head of the newest full pass this result builds on; older than the newest non-merge commit means unreviewed code. */
+  lastFullSha?: string;
   /** CI on the head commit, as shown on the review. */
   ci?: { checks: { name: string; state: string; url?: string; annotations: number }[]; infra: string[]; error?: string };
   /** Reviewer lenses that failed even after a retry: the review is incomplete without them. */
@@ -132,7 +138,7 @@ export interface ReviewInput {
   /** The JIRA ticket lookup (already in the prompt via ctx.ticketBlock); recorded on the result. */
   ticket?: TicketLookup;
   /** Re-review after new commits: previous findings to re-check (files the commits touched) and to carry over as they are. */
-  previous?: { sinceSha: string; recheck: ReviewFinding[]; carry: ReviewFinding[]; prFiles: string[] };
+  previous?: { sinceSha: string; recheck: ReviewFinding[]; carry: ReviewFinding[]; prFiles: string[]; lastFullSha?: string };
   /** Full re-review: the previous review's still-open findings, re-checked by the judge so a real one is not lost between runs. */
   recheck?: ReviewFinding[];
   /** Findings the team dismissed before in this repo (already in the prompt via ctx.dismissedBlock); matches go to Dismissed. */
@@ -212,15 +218,32 @@ function parseReviewerFindings(text: string): RawFinding[] | null {
   return parsed.findings.filter((f): f is RawFinding => typeof f === 'object' && f !== null && !!str((f as RawFinding).title));
 }
 
+/**
+ * Which lens each reviewer model runs. A change made only of tests swaps security for test strength;
+ * a mixed change adds test strength as a fourth lens on the security model (else the first set).
+ * Pure; pinned by verify-review.ts.
+ */
+export function lensPlan(changedFiles: string[], models: ReviewInput['models']): [LensId, string | undefined][] {
+  const tests = changedFiles.filter(isTestPath).length;
+  const onlyTests = tests > 0 && tests === changedFiles.length;
+  const plan: [LensId, string | undefined][] = [
+    ['correctness', models.reviewer1],
+    onlyTests ? ['tests', models.reviewer2] : ['security', models.reviewer2],
+    ['roku', models.reviewer3],
+  ];
+  if (tests && !onlyTests) plan.push(['tests', models.reviewer2 ?? models.reviewer1 ?? models.reviewer3]);
+  return plan;
+}
+
 export async function runReview(input: ReviewInput): Promise<ReviewResult> {
   const startedAt = Date.now();
   const changed = new Set(input.previous?.prFiles ?? input.changedFiles);
   const recheck = input.previous?.recheck ?? input.recheck ?? [];
-  const reviewers: [LensId, string | undefined][] = [
-    ['correctness', input.models.reviewer1],
-    ['security', input.models.reviewer2],
-    ['roku', input.models.reviewer3],
-  ];
+  const reviewers = lensPlan(input.changedFiles, input.models);
+  const previousOpen = recheck.map((f) => ({ id: f.id, title: f.title, detail: f.detail, severity: f.severity, file: f.file, line: f.line }));
+  // The function-length rule is counted here, not left to a lens to estimate.
+  const longBlock = input.ctx.longFunctionsBlock ?? (await longFunctionsBlock(input.worktree, input.ctx.diff).catch(() => ''));
+  const ctx: PromptContext = longBlock ? { ...input.ctx, longFunctionsBlock: longBlock } : input.ctx;
   const active = reviewers.filter((r): r is [LensId, string] => !!r[1]);
   if (!active.length) throw new Error('Choose at least one reviewer model in Settings → Projects → AI review.');
   if (!input.models.judge) throw new Error('Choose a judge model in Settings → Projects → AI review.');
@@ -238,7 +261,7 @@ export async function runReview(input: ReviewInput): Promise<ReviewResult> {
     let error = '';
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
-        const run = await runReadOnlyAgent({ ...input.backend, apiKey: input.apiKey, model, cwd: input.worktree, prompt: reviewerPrompt(input.ctx, lens), name: `RDS review ${input.ctx.repo}#${input.ctx.prNumber} (${lens})`, signal: input.signal });
+        const run = await runReadOnlyAgent({ ...input.backend, apiKey: input.apiKey, model, cwd: input.worktree, prompt: reviewerPrompt(ctx, lens, previousOpen), name: `RDS review ${input.ctx.repo}#${input.ctx.prNumber} (${lens})`, signal: input.signal });
         usage = run.usage ? addCost(usage ?? EMPTY_COST, run.usage) : usage;
         durationMs += run.durationMs;
         const findings = run.status === 'finished' ? parseReviewerFindings(run.text) : null;
@@ -271,7 +294,7 @@ export async function runReview(input: ReviewInput): Promise<ReviewResult> {
     apiKey: input.apiKey,
     model: input.models.judge,
     cwd: input.worktree,
-    prompt: judgePrompt(input.ctx, mergeFindings(byLens as unknown as Record<string, Record<string, unknown>[]>), recheck.map((f) => ({ id: f.id, title: f.title, detail: f.detail, severity: f.severity, file: f.file, line: f.line }))),
+    prompt: judgePrompt(ctx, mergeFindings(byLens as unknown as Record<string, Record<string, unknown>[]>), previousOpen),
     name: `RDS review ${input.ctx.repo}#${input.ctx.prNumber} (judge)`,
     signal: input.signal,
   };
@@ -453,6 +476,7 @@ export async function runReview(input: ReviewInput): Promise<ReviewResult> {
       ? { ci: { checks: input.ci.checks.map((c) => ({ name: c.name, state: c.state, url: c.url, annotations: c.annotations.length })), infra: ciInfraFailures(input.ci).map((c) => c.name), ...(input.ci.error ? { error: input.ci.error } : {}) } }
       : {}),
     ...(input.previous ? { incremental: { sinceSha: input.previous.sinceSha, carried: input.previous.carry.length, rechecked: input.previous.recheck.length } } : {}),
+    ...(input.previous ? (input.previous.lastFullSha ? { lastFullSha: input.previous.lastFullSha } : {}) : { lastFullSha: input.headSha }),
     context: {
       engine: input.backend?.engine ?? 'cursor',
       standards: input.ctx.standards.map((s) => s.path),

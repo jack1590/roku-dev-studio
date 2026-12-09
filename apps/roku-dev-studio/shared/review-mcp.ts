@@ -159,6 +159,11 @@ export function reviewSince(stored: { result: { headSha: string; lostLenses?: st
   return !opts.full && opts.incrementalReview !== false && stored && !stored.result.lostLenses?.length ? stored.result.headSha : undefined;
 }
 
+/** Head of the newest full pass behind a saved result; results from before 1.10.0 lack the field, so a full one counts as its own. */
+export function lastFullOf(result: { headSha: string; lastFullSha?: string; incremental?: unknown }): string | undefined {
+  return result.lastFullSha ?? (result.incremental ? undefined : result.headSha);
+}
+
 /**
  * Findings the PR's review left open (not dismissed, not CI) that the branch's own review does not
  * have open: a local review re-checks these too, so its gate does not miss what the PR review found.
@@ -199,10 +204,10 @@ export function reviewDescription(pr: { title: string; body: string | null } | u
 }
 
 /** How many local results per branch are kept under history/, the latest included. */
-export const LOCAL_HISTORY = 5;
+export const LOCAL_HISTORY = 30;
 
-/** The saved local results (`<finishedAt>.json`) past the newest `keep`, oldest first: the ones to delete. */
+/** The saved local results (`<finishedAt>-<headSha>.json`, or `<finishedAt>.json` from before) past the newest `keep`, oldest first: the ones to delete. */
 export function olderLocalResults(names: string[], keep: number): string[] {
-  const results = names.filter((n) => /^\d+\.json$/.test(n)).sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
+  const results = names.filter((n) => /^\d+(-[0-9a-f]{40})?\.json$/.test(n)).sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
   return results.slice(0, Math.max(0, results.length - keep));
 }

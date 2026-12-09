@@ -11,9 +11,9 @@
 import type { App, IpcMainInvokeEvent } from 'electron';
 import { IPC } from '../../shared/ipc/channels';
 import { containsSecret, defaultCompanyTag } from '../../shared/project-config';
-import { addCost, EMPTY_COST, ciPromptBlock, discussionPromptBlock, fetchDiscussion, dismissalPromptBlock, fetchCi, lookupTicket, ticketPromptBlock, readChangedFiles, TEST_FILE, budgetDiff, fileInventory, prepareCheckout, readStandards, readWiki, renderWikiPromptBlock, runDeviceVerification, runReview, selectWikiContext, type DeviceReport, type ReviewResult , type AgentBackend } from 'roku-dev-studio-review';
+import { addCost, EMPTY_COST, isTestPath, ciPromptBlock, discussionPromptBlock, fetchDiscussion, dismissalPromptBlock, fetchCi, lookupTicket, ticketPromptBlock, readChangedFiles, TEST_FILE, budgetDiff, fileInventory, prepareCheckout, readStandards, readWiki, renderWikiPromptBlock, runDeviceVerification, runReview, selectWikiContext, type DeviceReport, type ReviewResult , type AgentBackend } from 'roku-dev-studio-review';
 import { REVIEW_LIMITS } from '../../shared/project-config';
-import { reviewSince } from '../../shared/review-mcp';
+import { lastFullOf, reviewSince } from '../../shared/review-mcp';
 import { getProjectRecord, resolveHomePath } from '../ipc/project-handlers';
 import * as tokenStore from '../project-token-store';
 import { connectedDevices } from '../mcp-bridge';
@@ -60,6 +60,8 @@ export interface ReviewSummary {
   deviceSkipped?: string;
   /** Comments the review drafted for GitHub, and how many of them are posted. */
   posting?: { posted: number; postable: number };
+  /** Heads with a saved result, oldest first: each is readable with readStoredAt. */
+  shas?: string[];
 }
 
 export interface StoredReview {
@@ -242,6 +244,34 @@ function shotsDir(projectId: string, repo: string, number: number): string {
   return resultPath(projectId, repo, number).replace(/\.json$/, '__shots');
 }
 
+/** Every result is also kept by head, so a review of an earlier push stays readable. */
+function archiveDir(projectId: string, repo: string, number: number): string {
+  return resultPath(projectId, repo, number).replace(/\.json$/, '__shas');
+}
+
+function archivedShas(projectId: string, repo: string, number: number): string[] {
+  try {
+    const dir = archiveDir(projectId, repo, number);
+    return (fs.readdirSync(dir) as string[])
+      .filter((n) => /^[0-9a-f]{40}\.json$/.test(n))
+      .map((n) => ({ sha: n.slice(0, 40), at: fs.statSync(path.join(dir, n)).mtimeMs as number }))
+      .sort((a, b) => a.at - b.at)
+      .map((e) => e.sha);
+  } catch {
+    return [];
+  }
+}
+
+/** The saved review of one head of the PR, or null. */
+export function readStoredAt(projectId: string, repo: string, number: number, headSha: string): StoredReview | null {
+  if (!/^[0-9a-f]{40}$/.test(headSha)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(path.join(archiveDir(projectId, repo, number), `${headSha}.json`), 'utf-8')) as StoredReview;
+  } catch {
+    return null;
+  }
+}
+
 export function readStored(projectId: string, repo: string, number: number): StoredReview | null {
   try {
     return JSON.parse(fs.readFileSync(resultPath(projectId, repo, number), 'utf-8')) as StoredReview;
@@ -276,6 +306,7 @@ function summaryOfStored(stored: StoredReview): ReviewSummary {
     lostLenses: stored.result.lostLenses,
     deviceSkipped: skippedReason(stored.result),
     posting: postingCounts(stored),
+    shas: archivedShas(stored.projectId, stored.repo, stored.number),
   };
 }
 
@@ -341,7 +372,9 @@ async function execute(job: Job): Promise<void> {
   const checkout = await prepareCheckout({ repo: job.repo, prNumber: job.number, baseRef: pr.base.ref, token: githubToken, dataDir, signal, sinceSha });
   const full = budgetDiff(checkout.diff);
   const prFiles = full.files.map((f) => f.path);
-  const incremental = sinceSha !== undefined && checkout.sinceDiff !== undefined && previous ? { sinceSha, diff: budgetDiff(checkout.sinceDiff) } : undefined;
+  const since = sinceSha !== undefined && checkout.sinceDiff !== undefined && previous ? budgetDiff(checkout.sinceDiff) : undefined;
+  // New commits that only touch tests get a full pass: a test's strength depends on code they did not touch.
+  const incremental = since && !(since.files.length && since.files.every((f) => isTestPath(f.path))) ? { sinceSha: sinceSha!, diff: since } : undefined;
   const budgeted = incremental?.diff ?? full;
   const changedFiles = budgeted.files.map((f) => f.path);
   const openBefore = previous ? previous.result.findings.filter((f) => f.status !== 'dismissed' && !f.ci) : [];
@@ -358,13 +391,14 @@ async function execute(job: Job): Promise<void> {
       agents: [],
       usage: undefined,
       device: undefined,
-      incremental: { sinceSha: sinceSha!, carried: openBefore.length, rechecked: 0 },
+      incremental: { sinceSha: sinceSha!, carried: openBefore.length, rechecked: 0, partial: true },
+      lastFullSha: lastFullOf(previous.result),
     };
     saveResult(job, pr, result);
     return;
   }
 
-  const standards = await readStandards(checkout.worktree);
+  const standards = await readStandards(checkout.worktree, prFiles);
   const files = await readChangedFiles(checkout.worktree, changedFiles);
   update(job, { phase: 'preparing', detail: 'reading CI checks, the JIRA ticket and the PR discussion' });
   const [ci, ticket, discussion] = await Promise.all([
@@ -394,6 +428,7 @@ async function execute(job: Job): Promise<void> {
     instructions: project.reviewInstructions ?? '',
     ...(since ? { sinceSha: since } : {}),
     ...(files.length ? { files } : {}),
+    commits: checkout.commits,
     ciBlock: ciPromptBlock(ci),
     ticketBlock: ticketPromptBlock(ticket),
     dismissedBlock: dismissalPromptBlock(dismissals),
@@ -425,6 +460,7 @@ async function execute(job: Job): Promise<void> {
             recheck: openBefore,
             carry: [],
             prFiles,
+            lastFullSha: previous ? lastFullOf(previous.result) : undefined,
           },
         }
       : // Full re-review: the judge re-checks what the last review left open, so a real finding the reviewers miss this time is not lost.
@@ -449,6 +485,12 @@ function saveResult(job: Job, pr: { title: string; html_url: string }, result: R
   const file = resultPath(job.projectId, job.repo, job.number);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify(stored, null, 2), 'utf-8');
+  try {
+    fs.mkdirSync(archiveDir(job.projectId, job.repo, job.number), { recursive: true });
+    fs.writeFileSync(path.join(archiveDir(job.projectId, job.repo, job.number), `${result.headSha}.json`), JSON.stringify(stored), 'utf-8');
+  } catch (err) {
+    mainWarn(`[reviews] could not keep the result of ${job.repo}#${job.number} at ${result.headSha.slice(0, 7)}: ${err instanceof Error ? err.message : String(err)}`);
+  }
   update(job, { status: 'done', phase: undefined, detail: undefined, headSha: result.headSha, counts: result.counts, deviceRecommended: result.deviceRecommended, finishedAt: result.finishedAt, lostLenses: result.lostLenses, deviceSkipped: skippedReason(result), posting: postingCounts({ projectId: job.projectId, repo: job.repo, number: job.number, result }) });
 }
 

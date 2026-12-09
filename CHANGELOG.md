@@ -8,6 +8,22 @@ entries up to 1.3.0 are upstream's, and their links point there.
 
 ## [Unreleased]
 
+## [1.10.0]
+
+### Added
+- **A test-strength and isolation lens.** It runs instead of security when a change touches only tests, and as a fourth lens when it touches some. For each added or changed test case it asks whether deleting or inverting the branch it covers makes the test fail, and it checks pinned bugs without the repo's quarantine tag, state that leaks between cases, unbounded waits, and overlapping suites. On a benchmark of 15 earlier PR commits holding 60 defects another reviewer found and we had missed, a full review now catches 34 of them, against 25 with 1.9.0. Most of the gain is in test files and scripts.
+- **Nested rule files.** A review reads the nearest `AGENTS.md` or `CLAUDE.md` above each changed file, such as `tests/AGENTS.md`, and the docs it links to. A rule file is no longer cut at 6,000 characters, so rules near the end of a long root `AGENTS.md` (like "never log tokens") reach the review. Cuts fall on a heading.
+- **Commit messages are read.** Reviewers check the claims in the PR description and the commits against the diff, and a claim the code contradicts is a finding.
+- **Function length is counted, not estimated.** Long BrightScript functions the change adds or edits are listed for the reviewers, who flag them only when the repo sets a length rule.
+- **Every review is kept by commit.** A PR review is also saved per head, and a local review's history is named by head. `review_list` shows `shas`, and `review_get` takes `headSha` to read an earlier one. Local reviews keep the last 30 results per branch.
+- **`lastFullSha`** on `review_get`: the head of the newest full review. Code committed after it was only reviewed incrementally.
+
+### Changed
+- **Reviewers sweep for contract changes and repeats.** When a change alters what a function returns or which flag a reader checks, they check every caller. When they find a pattern, they look for it elsewhere in the diff. Script and CI changes get their own checklist: signal exits, path containment, prototype keys, local vs `origin/` refs, and shell interpolation.
+- **The judge is stricter.** A code comment is intent, not proof. A test-strength finding is dismissed or ruled fixed only when the judge can name the mutation the test now catches. Leaking tests are defects even when today's order passes. "Only a developer runs it" lowers severity instead of dismissing. A device check is asked for only when reading the code cannot settle the question.
+- **Incremental reviews say when they are partial.** New commits that touch only tests get a full review. When the new commits touch no PR file, the carried-over result is marked `incremental.partial`. Reviewers also see the open findings of the last review, and code written to satisfy one is reviewed as new code.
+- More Roku pitfalls in the platform lens, such as `addFields` ignoring existing fields and per-event `callFunc` rendezvous.
+
 ## [1.9.0]
 
 ### Added
@@ -306,7 +322,10 @@ First release of this fork. **Moving from an upstream build is a one-time manual
 ### Added
 - Initial public release: Remote Control, Device Discovery, Sideload, RALE / App Connector, Network Inspector, Action Scripts, MCP server for AI agents, and the `rds` CLI.
 
-[Unreleased]: https://github.com/jack1590/roku-dev-studio/compare/v1.7.2...HEAD
+[Unreleased]: https://github.com/jack1590/roku-dev-studio/compare/v1.10.0...HEAD
+[1.10.0]: https://github.com/jack1590/roku-dev-studio/compare/v1.9.0...v1.10.0
+[1.9.0]: https://github.com/jack1590/roku-dev-studio/compare/v1.8.0...v1.9.0
+[1.8.0]: https://github.com/jack1590/roku-dev-studio/compare/v1.7.2...v1.8.0
 [1.7.2]: https://github.com/jack1590/roku-dev-studio/compare/v1.7.1...v1.7.2
 [1.7.1]: https://github.com/jack1590/roku-dev-studio/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/jack1590/roku-dev-studio/compare/v1.6.3...v1.7.0
