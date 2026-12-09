@@ -340,7 +340,8 @@ function linkedDocs(rule: string, text: string, exists: (rel: string) => boolean
 /**
  * The repo's own rules and Roku project config, read from the checkout: the root AGENTS.md and
  * CLAUDE.md, then the nearest nested ones above `changed` with the docs they link to, then the
- * rest. Rule files may use up to half the budget each; other files get PER_STANDARD_CHARS.
+ * rest. The root rule files share half the budget; every other file gets PER_STANDARD_CHARS.
+ * Nested rules always get read, since the root files cannot take more than half.
  * Every cut falls on a heading where one is near.
  */
 export async function readStandards(worktree: string, changed: string[] = []): Promise<StandardsFile[]> {
@@ -363,7 +364,9 @@ export async function readStandards(worktree: string, changed: string[] = []): P
   }
   const files: StandardsFile[] = [];
   const seen = new Set<string>();
+  const texts = new Set<string>();
   let total = 0;
+  let rootRules = 0;
   for (let i = 0; i < candidates.length; i++) {
     const { rel, rule } = candidates[i];
     const room = TOTAL_STANDARD_CHARS - total;
@@ -378,10 +381,15 @@ export async function readStandards(worktree: string, changed: string[] = []): P
       continue; // Not present in this repo.
     }
     // A CLAUDE.md that repeats AGENTS.md (or a symlink) adds nothing.
-    if (files.some((f) => f.text === text)) continue;
+    if (texts.has(text)) continue;
+    texts.add(text);
     // Docs a nested rule file points to for its area come right after it, at the per-file cap.
     if (nested.includes(rel)) candidates.splice(i + 1, 0, ...linkedDocs(rel, text, exists).map((doc) => ({ rel: doc, rule: false })));
-    text = cutAtHeading(text, Math.min(rule ? TOTAL_STANDARD_CHARS / 2 : PER_STANDARD_CHARS, room));
+    const root = rule && !rel.includes('/');
+    const cap = root ? TOTAL_STANDARD_CHARS / 2 - rootRules : PER_STANDARD_CHARS;
+    if (cap < 500) continue;
+    text = cutAtHeading(text, Math.min(cap, room));
+    if (root) rootRules += text.length;
     total += text.length;
     files.push({ path: rel, text });
   }

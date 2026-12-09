@@ -77,7 +77,9 @@ export async function reviewRoute(pathname: string, body: Record<string, unknown
     // review_get only: an earlier head's saved result instead of the latest.
     const at = pathname === '/review/get' ? str(body.headSha) : undefined;
     if (id.kind === 'pr' && at) {
-      const stored = readStoredAt(id.projectId, id.repo, id.number, at);
+      // The latest file holds dismissals made since; the per-sha copy is only for earlier heads.
+      const latest = readStored(id.projectId, id.repo, id.number);
+      const stored = latest?.result.headSha === at ? latest : readStoredAt(id.projectId, id.repo, id.number, at);
       if (!stored) return { status: 404, body: { error: `No saved review of this PR at ${at}. review_list shows the saved heads.` } };
       return { status: 200, body: { jobId, kind: 'pr', repo: id.repo, number: id.number, title: stored.title, url: stored.url, ...resultBody(stored.result), findings: draftView(stored.result, readPostingState(id.projectId, id.repo, id.number)) } };
     }

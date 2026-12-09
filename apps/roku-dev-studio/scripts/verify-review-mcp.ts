@@ -1,6 +1,6 @@
 /** Pins the review MCP helpers: job ids, project lookup, remotes, the draft view. Run with `npm run verify:review-mcp`. */
 import assert from 'node:assert/strict';
-import { checkPostRequest, draftView, encodeJobId, LOCAL_REVIEW_VERSION, olderLocalResults, parseGitHubRemote, parseJobId, prOnlyOpen, readDraft, resolveProject, reusableLocalReview, reviewDescription, reviewSince } from '../shared/review-mcp.js';
+import { checkPostRequest, draftView, encodeJobId, lastFullOf, LOCAL_REVIEW_VERSION, olderLocalResults, parseGitHubRemote, parseJobId, prOnlyOpen, readDraft, resolveProject, reusableLocalReview, reviewDescription, reviewSince } from '../shared/review-mcp.js';
 
 assert.equal(encodeJobId({ kind: 'pr', projectId: 'acme', repo: 'o/r', number: 12 }), 'pr:acme:o/r#12');
 assert.equal(encodeJobId({ kind: 'local', projectId: 'acme', repo: 'o/r', branch: 'feat/x' }), 'local:acme:o/r:feat/x');
@@ -134,6 +134,9 @@ assert.deepEqual(reviewDescription(undefined, { title: 'Draft' }), { title: 'Dra
 // Earlier local results: the newest few are kept, by finish time, not by file-name order.
 assert.deepEqual(olderLocalResults(['999.json', '1000.json', '1001.json', 'notes.txt'], 2), ['999.json']);
 assert.deepEqual(olderLocalResults(['1.json', '2.json'], 5), []);
+assert.equal(lastFullOf({ headSha: 'a' }), 'a');
+assert.equal(lastFullOf({ headSha: 'b', incremental: { sinceSha: 'a' } }), undefined);
+assert.equal(lastFullOf({ headSha: 'b', lastFullSha: 'a', incremental: {} }), 'a');
 assert.deepEqual(olderLocalResults([`1000-${'a'.repeat(40)}.json`, '999.json', `1001-${'b'.repeat(40)}.json`], 2), ['999.json']);
 
 console.log('verify-review-mcp: ok');

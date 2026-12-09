@@ -16,7 +16,7 @@
 
 import { agentBackendFor } from './claude-code';
 import { budgetDiff, ciPromptBlock, countFindings, isTestPath, discussionPromptBlock, dismissalPromptBlock, fetchCi, fetchDiscussion, fileInventory, lookupTicket, prepareLocalCheckout, readChangedFiles, readStandards, removeLocalCheckout, runReview, TEST_FILE, ticketPromptBlock, type ReviewResult } from 'roku-dev-studio-review';
-import { encodeJobId, LOCAL_HISTORY, LOCAL_REVIEW_VERSION, olderLocalResults, parseGitHubRemote, prOnlyOpen, readDraft, resolveProject, reusableLocalReview, reviewDescription, reviewSince } from '../../shared/review-mcp';
+import { encodeJobId, lastFullOf, LOCAL_HISTORY, LOCAL_REVIEW_VERSION, olderLocalResults, parseGitHubRemote, prOnlyOpen, readDraft, resolveProject, reusableLocalReview, reviewDescription, reviewSince } from '../../shared/review-mcp';
 import { getProjectRecord, listProjectRecords } from '../ipc/project-handlers';
 import * as tokenStore from '../project-token-store';
 import { loadDismissals } from './review-dismissals';
@@ -211,6 +211,7 @@ async function executeLocal(job: LocalSummary, checkoutPath: string, base: strin
         usage: undefined,
         device: undefined,
         incremental: { sinceSha: sinceSha!, carried: openBefore.length, rechecked: 0, partial: true },
+        lastFullSha: lastFullOf(previous.result),
       });
       return;
     }
@@ -267,7 +268,7 @@ async function executeLocal(job: LocalSummary, checkoutPath: string, base: strin
       dismissals,
       ...(discussion ? { discussion } : {}),
       ...(incremental
-        ? { previous: { sinceSha: incremental.sinceSha, recheck: openBefore, carry: [], prFiles: branchFiles, lastFullSha: previous?.result.lastFullSha } }
+        ? { previous: { sinceSha: incremental.sinceSha, recheck: openBefore, carry: [], prFiles: branchFiles, lastFullSha: previous ? lastFullOf(previous.result) : undefined } }
         : openBefore.length
           ? { recheck: openBefore }
           : {}),

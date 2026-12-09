@@ -133,14 +133,20 @@ export function addedLines(diff: string): Map<string, Set<number>> {
   return out;
 }
 
-/** Named BrightScript functions and subs past `limit` lines that contain one of `changed`. Anonymous ones nest inside. */
+/** Named BrightScript functions and subs past `limit` lines that contain one of `changed`. Anonymous ones nest inside; interface signatures are skipped. */
 export function longFunctions(text: string, changed: Set<number>, limit = 50): { name: string; start: number; end: number; lines: number }[] {
   const out: { name: string; start: number; end: number; lines: number }[] = [];
   let open: { name: string; start: number } | null = null;
   let depth = 0;
+  let inInterface = false;
   text.split('\n').forEach((line, i) => {
     const n = i + 1;
     const code = line.replace(/'.*$/, '');
+    if (!open && /^\s*interface\b/i.test(code)) inInterface = true;
+    if (inInterface) {
+      if (/^\s*end\s*interface\b/i.test(code)) inInterface = false;
+      return;
+    }
     const named = /^\s*(?:(?:public|private|protected|override)\s+)*(?:function|sub)\s+([A-Za-z_]\w*)\s*\(/i.exec(code);
     if (!open && named) {
       open = { name: named[1], start: n };
@@ -149,7 +155,7 @@ export function longFunctions(text: string, changed: Set<number>, limit = 50): {
     }
     if (!open) return;
     if (/\b(function|sub)\s*\(/i.test(code)) depth++;
-    if (/\bend\s+(function|sub)\b/i.test(code)) {
+    if (/\bend\s*(function|sub)\b/i.test(code)) {
       if (depth > 0) {
         depth--;
         return;

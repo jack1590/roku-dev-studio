@@ -159,6 +159,11 @@ export function reviewSince(stored: { result: { headSha: string; lostLenses?: st
   return !opts.full && opts.incrementalReview !== false && stored && !stored.result.lostLenses?.length ? stored.result.headSha : undefined;
 }
 
+/** Head of the newest full pass behind a saved result; results from before 1.10.0 lack the field, so a full one counts as its own. */
+export function lastFullOf(result: { headSha: string; lastFullSha?: string; incremental?: unknown }): string | undefined {
+  return result.lastFullSha ?? (result.incremental ? undefined : result.headSha);
+}
+
 /**
  * Findings the PR's review left open (not dismissed, not CI) that the branch's own review does not
  * have open: a local review re-checks these too, so its gate does not miss what the PR review found.

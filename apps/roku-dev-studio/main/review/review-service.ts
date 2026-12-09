@@ -13,7 +13,7 @@ import { IPC } from '../../shared/ipc/channels';
 import { containsSecret, defaultCompanyTag } from '../../shared/project-config';
 import { addCost, EMPTY_COST, isTestPath, ciPromptBlock, discussionPromptBlock, fetchDiscussion, dismissalPromptBlock, fetchCi, lookupTicket, ticketPromptBlock, readChangedFiles, TEST_FILE, budgetDiff, fileInventory, prepareCheckout, readStandards, readWiki, renderWikiPromptBlock, runDeviceVerification, runReview, selectWikiContext, type DeviceReport, type ReviewResult , type AgentBackend } from 'roku-dev-studio-review';
 import { REVIEW_LIMITS } from '../../shared/project-config';
-import { reviewSince } from '../../shared/review-mcp';
+import { lastFullOf, reviewSince } from '../../shared/review-mcp';
 import { getProjectRecord, resolveHomePath } from '../ipc/project-handlers';
 import * as tokenStore from '../project-token-store';
 import { connectedDevices } from '../mcp-bridge';
@@ -392,6 +392,7 @@ async function execute(job: Job): Promise<void> {
       usage: undefined,
       device: undefined,
       incremental: { sinceSha: sinceSha!, carried: openBefore.length, rechecked: 0, partial: true },
+      lastFullSha: lastFullOf(previous.result),
     };
     saveResult(job, pr, result);
     return;
@@ -459,7 +460,7 @@ async function execute(job: Job): Promise<void> {
             recheck: openBefore,
             carry: [],
             prFiles,
-            lastFullSha: previous?.result.lastFullSha,
+            lastFullSha: previous ? lastFullOf(previous.result) : undefined,
           },
         }
       : // Full re-review: the judge re-checks what the last review left open, so a real finding the reviewers miss this time is not lost.

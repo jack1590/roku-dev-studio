@@ -455,6 +455,9 @@ assert.deepEqual([...added.get('s.brs')!], [2, 3, 11]);
 const brs = ['sub short()', 'end sub', 'function big(x) as integer', ...Array.from({ length: 52 }, (_, i) => (i === 5 ? '  cb = function() : return 1 : end function' : `  x = x + ${i}`)), 'end function'].join('\n');
 assert.deepEqual(longFunctions(brs, new Set([10])), [{ name: 'big', start: 3, end: 56, lines: 54 }]);
 assert.deepEqual(longFunctions(brs, new Set([1])), []);
+// One-word endfunction closes; interface signatures open nothing.
+const brs2 = ['interface I', '  function sig() as string', 'end interface', brs.replace(/\nend function$/, '\nendfunction'), 'sub after()', 'end sub'].join('\n');
+assert.deepEqual(longFunctions(brs2, new Set([13])), [{ name: 'big', start: 6, end: 59, lines: 54 }]);
 
 // Prompts: the test lens, script checks only for script files, previous findings, judge rules.
 const pctx: PromptContext = { repo: 'o/r', prNumber: 1, title: 't', body: 'b', author: 'a', baseRef: 'main', headRef: 'h', inventory: '- source/a.brs', diffNotes: [], diff: '', standards: [{ path: 'tests/AGENTS.md', text: 'rule' }], wikiBlock: '', instructions: '', commits: '- fix: thing' };
@@ -481,7 +484,13 @@ async function standardsChecks(): Promise<void> {
     const got = await readStandards(root, ['tests/a.spec.bs']);
     assert.deepEqual(got.map((f) => f.path), ['AGENTS.md', 'tests/AGENTS.md', 'docs/GUIDE.md']);
     assert.ok(got[0].text.includes('Never log tokens'), 'a rule file is not cut at 6000 chars');
-    assert.deepEqual((await readStandards(root)).map((f) => f.path), ['AGENTS.md']);
+    // A long CLAUDE.md that repeats AGENTS.md is still caught after AGENTS.md is cut, and root rules leave room.
+    const long = `# Root\n${'r'.repeat(13000)}\n## Tail\nend`;
+    writeFileSync(join(root, 'AGENTS.md'), long);
+    writeFileSync(join(root, 'CLAUDE.md'), long);
+    writeFileSync(join(root, 'bsconfig.json'), '{}');
+    assert.deepEqual((await readStandards(root, ['tests/a.spec.bs'])).map((f) => f.path), ['AGENTS.md', 'tests/AGENTS.md', 'docs/GUIDE.md', 'bsconfig.json']);
+    assert.deepEqual((await readStandards(root)).map((f) => f.path), ['AGENTS.md', 'bsconfig.json']);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
