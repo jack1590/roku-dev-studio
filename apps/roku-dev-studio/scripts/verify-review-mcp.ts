@@ -134,5 +134,6 @@ assert.deepEqual(reviewDescription(undefined, { title: 'Draft' }), { title: 'Dra
 // Earlier local results: the newest few are kept, by finish time, not by file-name order.
 assert.deepEqual(olderLocalResults(['999.json', '1000.json', '1001.json', 'notes.txt'], 2), ['999.json']);
 assert.deepEqual(olderLocalResults(['1.json', '2.json'], 5), []);
+assert.deepEqual(olderLocalResults([`1000-${'a'.repeat(40)}.json`, '999.json', `1001-${'b'.repeat(40)}.json`], 2), ['999.json']);
 
 console.log('verify-review-mcp: ok');

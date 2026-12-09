@@ -10,6 +10,7 @@ import { execFile } from 'child_process';
 import { createHash } from 'crypto';
 import { promises as fs, existsSync } from 'fs';
 import * as path from 'path';
+import { addedLines, longFunctions } from './diff';
 
 const REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const REF_PATTERN = /^[A-Za-z0-9._/-]+$/;
@@ -22,7 +23,12 @@ export interface Checkout {
   diff: string;
   /** Only the commits since the previous review, when that head is still in the PR's history. */
   sinceDiff?: string;
+  /** Subjects and bodies of the non-merge commits merge-base..head, cut to COMMITS_MAX. */
+  commits: string;
 }
+
+const COMMITS_MAX = 4000;
+const commitLog = (out: string) => (out.length > COMMITS_MAX ? `${out.slice(0, COMMITS_MAX)}\n… (older commits cut)` : out).trim();
 
 /** Folder in the worktree for review files agents may read (the full PR diff). Never built or committed. */
 export const REVIEW_DIR = '.rds-review';
@@ -104,6 +110,7 @@ export async function prepareCheckout(input: {
     const headSha = (await git(['rev-parse', prRef], { cwd: repoDir, token, signal })).trim();
     const mergeBase = (await git(['merge-base', baseLocal, prRef], { cwd: repoDir, token, signal })).trim();
     const diff = await git(['diff', '--no-color', '--find-renames', mergeBase, prRef], { cwd: repoDir, token, signal });
+    const commits = commitLog(await git(['log', '--no-merges', '--format=- %s%n%b', `${mergeBase}..${prRef}`], { cwd: repoDir, token, signal }).catch(() => ''));
     // The whole PR diff stays on disk for agents to read, whatever the prompt shows.
     await fs.mkdir(path.join(worktree, REVIEW_DIR), { recursive: true });
     await fs.writeFile(path.join(worktree, REVIEW_DIR, 'pr.diff'), diff, 'utf-8');
@@ -118,7 +125,7 @@ export async function prepareCheckout(input: {
         sinceDiff = prFiles.length ? await git(['diff', '--no-color', '--find-renames', sinceSha, prRef, '--', ...prFiles], { cwd: repoDir, token, signal }) : '';
       }
     }
-    return { worktree, headSha, baseRef, diff, sinceDiff };
+    return { worktree, headSha, baseRef, diff, sinceDiff, commits };
   });
 }
 
@@ -248,6 +255,7 @@ export async function prepareLocalCheckout(input: { path: string; base?: string;
     const mergeBase = await run(['merge-base', baseSha, headSha], worktree);
     if (mergeBase === headSha) throw new Error(`Nothing to review: no commits on ${branch} since ${baseRef}.`);
     const diff = await git(['diff', '--no-color', '--find-renames', mergeBase, headSha], { cwd: worktree, signal });
+    const commits = commitLog(await git(['log', '--no-merges', '--format=- %s%n%b', `${mergeBase}..${headSha}`], { cwd: worktree, signal }).catch(() => ''));
 
     let sinceDiff: string | undefined;
     if (sinceSha && /^[0-9a-f]{40}$/.test(sinceSha) && sinceSha !== headSha) {
@@ -260,7 +268,7 @@ export async function prepareLocalCheckout(input: { path: string; base?: string;
 
     await fs.mkdir(path.join(worktree, REVIEW_DIR), { recursive: true });
     await fs.writeFile(path.join(worktree, REVIEW_DIR, 'pr.diff'), diff, 'utf-8');
-    return { worktree, headSha, baseRef, baseNotes, baseStale, diff, sinceDiff, branch, originUrl, author };
+    return { worktree, headSha, baseRef, baseNotes, baseStale, diff, sinceDiff, commits, branch, originUrl, author };
   } catch (err) {
     await removeLocalCheckout(worktree);
     throw err;
@@ -277,33 +285,124 @@ export interface StandardsFile {
   text: string;
 }
 
-const STANDARD_FILES = ['AGENTS.md', 'CLAUDE.md', 'CONTRIBUTING.md', 'bsconfig.json', 'bslint.json', 'manifest'];
+const RULE_FILES = ['AGENTS.md', 'CLAUDE.md'];
+const STANDARD_FILES = ['CONTRIBUTING.md', 'bsconfig.json', 'bslint.json', 'manifest'];
 const PER_STANDARD_CHARS = 6000;
 const TOTAL_STANDARD_CHARS = 24000;
+const LINKED_DOCS_PER_RULE = 3;
 
-/** The repo's own rules and Roku project config, read from the checkout. */
-export async function readStandards(worktree: string): Promise<StandardsFile[]> {
-  const candidates = [...STANDARD_FILES];
+/** A test file or test helper: under a tests/specs folder, or named *.spec.* / *.test.*. */
+export function isTestPath(p: string): boolean {
+  const lower = p.toLowerCase();
+  return /(^|\/)(tests?|specs?|__tests__)\//.test(lower) || /\.(spec|test)\./.test(lower);
+}
+
+/**
+ * The nearest AGENTS.md / CLAUDE.md above each changed file, the root left out: the ones over the
+ * most changed files first, then by path. Pure on `exists`; pinned by verify-review.ts.
+ */
+export function nestedRuleFiles(changed: string[], exists: (rel: string) => boolean): string[] {
+  const covers = new Map<string, number>();
+  for (const p of changed) {
+    const dirs = p.split('/').slice(0, -1);
+    for (const name of RULE_FILES) {
+      for (let i = dirs.length; i > 0; i--) {
+        const rel = `${dirs.slice(0, i).join('/')}/${name}`;
+        if (!exists(rel)) continue;
+        covers.set(rel, (covers.get(rel) ?? 0) + 1);
+        break;
+      }
+    }
+  }
+  return [...covers].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([rel]) => rel);
+}
+
+/** `text` cut to `max` chars at the last heading before it (mid-section only when no heading is near). Pure. */
+export function cutAtHeading(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const at = text.lastIndexOf('\n#', max);
+  return `${text.slice(0, at > max / 2 ? at : max)}\n… (truncated; open the file for the rest)`;
+}
+
+/** Markdown docs a rule file links to, repo-relative, that exist in the checkout. */
+function linkedDocs(rule: string, text: string, exists: (rel: string) => boolean): string[] {
+  const out: string[] = [];
+  for (const [, target] of text.matchAll(/\]\(([^)#\s]+\.md)(?:#[^)]*)?\)/g)) {
+    if (/^[a-z]+:/i.test(target)) continue;
+    const rel = path.posix.normalize(target.startsWith('/') ? target.slice(1) : path.posix.join(path.posix.dirname(rule), target));
+    if (rel.startsWith('..') || out.includes(rel) || !exists(rel)) continue;
+    out.push(rel);
+    if (out.length >= LINKED_DOCS_PER_RULE) break;
+  }
+  return out;
+}
+
+/**
+ * The repo's own rules and Roku project config, read from the checkout: the root AGENTS.md and
+ * CLAUDE.md, then the nearest nested ones above `changed` with the docs they link to, then the
+ * rest. Rule files may use up to half the budget each; other files get PER_STANDARD_CHARS.
+ * Every cut falls on a heading where one is near.
+ */
+export async function readStandards(worktree: string, changed: string[] = []): Promise<StandardsFile[]> {
+  const inside = (rel: string) => {
+    const abs = path.resolve(worktree, rel);
+    return abs.startsWith(worktree + path.sep) ? abs : null;
+  };
+  const exists = (rel: string) => {
+    const abs = inside(rel);
+    return !!abs && existsSync(abs);
+  };
+  const nested = nestedRuleFiles(changed, exists);
+  const candidates: { rel: string; rule: boolean }[] = [...RULE_FILES, ...nested].map((rel) => ({ rel, rule: true }));
+  candidates.push(...STANDARD_FILES.map((rel) => ({ rel, rule: false })));
   try {
     const rules = (await fs.readdir(path.join(worktree, '.cursor', 'rules'))).filter((f) => /\.(mdc|md)$/.test(f)).sort().slice(0, 10);
-    candidates.push(...rules.map((f) => `.cursor/rules/${f}`));
+    candidates.push(...rules.map((f) => ({ rel: `.cursor/rules/${f}`, rule: false })));
   } catch {
     // No Cursor rules in this repo.
   }
   const files: StandardsFile[] = [];
+  const seen = new Set<string>();
   let total = 0;
-  for (const rel of candidates) {
+  for (let i = 0; i < candidates.length; i++) {
+    const { rel, rule } = candidates[i];
+    const room = TOTAL_STANDARD_CHARS - total;
+    if (room < 500) break;
+    const abs = inside(rel);
+    if (!abs || seen.has(rel)) continue;
+    seen.add(rel);
+    let text: string;
     try {
-      let text = await fs.readFile(path.join(worktree, rel), 'utf-8');
-      if (text.length > PER_STANDARD_CHARS) text = `${text.slice(0, PER_STANDARD_CHARS)}\n… (truncated; open the file for the rest)`;
-      if (total + text.length > TOTAL_STANDARD_CHARS) break;
-      total += text.length;
-      files.push({ path: rel, text });
+      text = await fs.readFile(abs, 'utf-8');
     } catch {
-      // Not present in this repo.
+      continue; // Not present in this repo.
     }
+    // A CLAUDE.md that repeats AGENTS.md (or a symlink) adds nothing.
+    if (files.some((f) => f.text === text)) continue;
+    // Docs a nested rule file points to for its area come right after it, at the per-file cap.
+    if (nested.includes(rel)) candidates.splice(i + 1, 0, ...linkedDocs(rel, text, exists).map((doc) => ({ rel: doc, rule: false })));
+    text = cutAtHeading(text, Math.min(rule ? TOTAL_STANDARD_CHARS / 2 : PER_STANDARD_CHARS, room));
+    total += text.length;
+    files.push({ path: rel, text });
   }
   return files;
+}
+
+/** Long functions the diff adds or edits in changed BrightScript files, as a prompt block ('' when none). */
+export async function longFunctionsBlock(worktree: string, diff: string, limit = 50): Promise<string> {
+  const hits: string[] = [];
+  for (const [rel, changed] of addedLines(diff)) {
+    if (!/\.(brs|bs)$/i.test(rel)) continue;
+    const abs = path.resolve(worktree, rel);
+    if (!abs.startsWith(worktree + path.sep)) continue;
+    const text = await fs.readFile(abs, 'utf-8').catch(() => null);
+    if (text === null) continue;
+    for (const f of longFunctions(text, changed, limit)) hits.push(`- ${rel}:${f.start}-${f.end} ${f.name} (${f.lines} lines)`);
+  }
+  if (!hits.length) return '';
+  return `Functions over ${limit} lines that this change adds or edits (counted from the checkout, not estimated):
+${hits.join('\n')}
+Hold them to the repository's function-length rule if its standards set one; otherwise ignore this list.`;
 }
 
 /** Up to this much changed-file content goes into the prompt; bigger PRs get a file list plus the diff on disk. */
@@ -313,7 +412,7 @@ const INLINE_FILE_MAX = 25_000;
 /** App code first (what reviewers read anyway), then other code, then tests, then config and data. */
 function inlinePriority(p: string): number {
   const lower = p.toLowerCase();
-  if (/(^|\/)(tests?|specs?|__tests__)\//.test(lower) || /\.(spec|test)\./.test(lower)) return 2;
+  if (isTestPath(p)) return 2;
   if (/\.(brs|bs|xml)$/.test(lower)) return 0;
   if (/\.(ts|js|mjs|cjs|sh|py)$/.test(lower)) return 1;
   return 3;

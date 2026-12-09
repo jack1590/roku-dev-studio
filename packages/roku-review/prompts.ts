@@ -7,7 +7,7 @@
 
 import type { StandardsFile } from './git';
 
-export type LensId = 'correctness' | 'security' | 'roku';
+export type LensId = 'correctness' | 'security' | 'roku' | 'tests';
 
 export const LENSES: Record<LensId, { label: string; brief: string }> = {
   correctness: {
@@ -27,10 +27,24 @@ export const LENSES: Record<LensId, { label: string; brief: string }> = {
 - Focus and keys: setFocus after dialogs, overlays and screen changes; onKeyEvent returning true only when the key was handled; back-key behaviour; deep-link entry paths.
 - Playback: Video state transitions, content metadata, bookmarks/resume, and ad integrations (RAF must run in a Task with its own message port).
 - Manifest and config: version bumps, bs_const flags, ui_resolutions, assets.
-- BrightScript pitfalls: case-insensitive field names, AA iteration order, invalid vs uninitialized, crashes in Run/init paths.
+- BrightScript pitfalls: case-insensitive field names, AA iteration order, invalid vs uninitialized, crashes in Run/init paths. addFields silently ignores a field that already exists; assigning a field the node never declared is dropped; free functions in a test suite that is not an @SGNode suite cache state on the script-level m; an untyped config value compared with \`= true\` raises when it holds a string; an array written into a string field; a method called on an injected object without checking it exists; a logger or callFunc call per event (e.g. RPF_Logger() or callFunc in an observer) is a rendezvous each time.
 Then maintainability: duplicated logic, misleading names, dead code, and changes that break callers or conventions this repository declares (say which rule or file establishes it).`,
   },
+  tests: {
+    label: 'test strength & isolation',
+    brief: `Your lens is TEST STRENGTH and ISOLATION. For every test case the diff adds or changes:
+(1) Name the production branch it claims to cover, and say whether deleting that branch or inverting its condition makes the test fail. If not, report it. Patterns: assertTrue(true); >= 0 or > 0 on a deterministic value; a call with no assertion; a count-only assertion where a sibling asserts names; an assertion on a precondition that already holds.
+(2) A test that pins known-wrong behaviour must be quarantined per the repository's rule (for example a [legacy] tag). One quarantined case does not cover its siblings.
+(3) For shared-node or shared-fixture suites, list every node field, global field, script-level cache and observer that the code under test or the test writes. Check that setup and teardown reset each one. The suite must pass run alone and in any order. Read the inherited setup chain (base suites' beforeEach) and flag setup that duplicates or fights it.
+(4) Every wait or polling loop in a test must be bounded, so a regression fails instead of hanging the run.
+(5) A new suite for function F: grep for other suites that describe F and flag overlapping cases. Check the suite's tags against the repository's tag rules and the coverage excludes.
+(6) After reporting any of these, sweep the rest of the diff for the same pattern.`,
+  },
 };
+
+/** Extra checks for Node, CI and shell changes, added to the correctness and security briefs. */
+const SCRIPT_CHECKS = `This change touches scripts or CI (.js/.ts/.sh/.yml). Also check: a child process's close(code, signal) is handled (a signal kill is not success) and timers are cleared on every exit path; cleanup in finally blocks that can itself throw unchecked; containment of every path-like flag or argument (no escaping the intended folder); lookups on user input that can hit prototype keys (__proto__, constructor); if/else-if chains where an earlier branch shadows a later one, and exported functions nothing calls; local branch vs origin/ ref resolution; workflow inputs interpolated straight into shell; documented CLI usage that the input guards reject or let through differently.`;
+const SCRIPT_FILE = /\.(js|mjs|cjs|ts|sh|ya?ml)\b/i;
 
 export interface PromptContext {
   repo: string;
@@ -60,24 +74,30 @@ export interface PromptContext {
   discussionBlock?: string;
   /** Test files this PR adds or changes; the only tests a device check may run. */
   prTests?: string[];
+  /** Subjects and bodies of the commits under review, for checking their claims against the diff. */
+  commits?: string;
+  /** Functions the change adds or edits that run past the length limit, counted (see diff.ts longFunctions). */
+  longFunctionsBlock?: string;
 }
 
 const READ_ONLY = `You can read any file in the repository (it is your working directory) with your read, grep, glob, ls and search tools. You cannot run commands or edit files. Read the code around each change before judging it: a finding confirmed by reading the code is worth far more than one inferred from the diff.
 Read economically, it costs on every later turn: find the spot first (grep or search), then read only the line range you need instead of the whole file; read a whole file only when it is short or you truly need all of it. Never re-read what you already have, including the changed files shown below.`;
 
-const SEVERITY = `Severity: "critical" = crash, data loss, security hole, or broken playback for users; "major" = wrong behaviour users will notice; "minor" = real but limited impact (edge case, maintainability cost); "info" = an observation worth knowing, not a problem.`;
+const SEVERITY = `Severity: "critical" = crash, data loss, security hole, or broken playback for users; "major" = wrong behaviour users will notice; "minor" = real but limited impact (edge case, maintainability cost); "info" = an observation worth knowing, not a problem. A duplicated or incorrect output value (a log, metric, event or returned field) is at least "minor".`;
 
 const LOCATION = `Location: "file" is the repository-relative path exactly as the diff spells it, "line" (and optional "endLine") a line number in the NEW version of the file. Point at a changed line whenever you can.`;
 
 /** Reading discipline: input tokens (agents re-reading the repo) are almost all of a review's cost. */
-const FOCUS = `Work from the diff. Open a file only to check a specific suspicion: the changed files, and the callers or callees of what changed. Do not survey the repository or read files unrelated to the change. Batch lookups (one grep for several names) instead of many single searches. Stop once your lens has nothing more to find in this change.`;
+const FOCUS = `Work from the diff. Open a file only to check a specific suspicion: the changed files, and the callers or callees of what changed. Do not survey the repository or read files unrelated to the change. Batch lookups (one grep for several names) instead of many single searches. Stop once your lens has nothing more to find in this change, but only after the contract and pattern sweep below.`;
 
 /** Checks every reviewer runs whatever its lens: generic, so they apply to any repository. */
-const ALWAYS_CHECK = `Whatever your lens, also check these four, and only for what this change adds or alters:
+const ALWAYS_CHECK = `Whatever your lens, also check these, and only for what this change adds or alters:
 - Wiring: for each new or changed entry point (event, message, command, route, handler, public function, config key), find who emits or calls it and under which feature flags, config gates or preconditions. If the new code relies on a gate or another component being active, check that the flag's own dependency rules (validators, defaults, docs) guarantee it. If the change attaches a listener, observer or subscription later than before (deferred, lazy, after a gate), check what state the observed object can already be in at that moment: events or transitions it already went through are missed, so the listener may start from the wrong state.
 - Docs the repo keeps: if the repository documents what this change adds or changes (contract or API docs, registries or lists of types, changelogs, READMEs, schema files), check those were updated to match.
 - Comments: check that code comments the change adds or touches refer to things that exist, with their real names, and still describe what the code does.
-- Tests for a fix: a test added or changed to cover a fix must drive the real entry point the fix protects (the public function, handler or event path a caller uses), not only a helper it calls; otherwise it passes even if the entry point regresses. Say which entry point it should call. Also, when the change alters behaviour on the default path (flag off, or every session or user, not only the new feature), a test must cover that default path.`;
+- Contract changes: when the change alters what a function returns, which flag a reader checks, or splits one state flag into two, grep every caller and reader in the repository. For each, say what it does with the new value, including state it wrote before an early return. Newly wired observers: follow the handler into its early returns. Fixed patterns: grep for the same pattern elsewhere and list the other sites.
+- Claims: check what the PR description and the commit messages say the change does, or no longer contains, against the diff. A claim the code contradicts is a finding; quote the claim.
+- Tests: every test case the change adds (e.g. a Rooibos @it) must fail if the behaviour it names regresses. A test added or changed to cover a fix must drive the real entry point the fix protects (the public function, handler or event path a caller uses), not only a helper it calls; otherwise it passes even if the entry point regresses. Say which entry point it should call. Also, when the change alters behaviour on the default path (flag off, or every session or user, not only the new feature), a test must cover that default path.`;
 
 const NOISE = `Do not report: style or formatting preferences that no repository rule requires, restatements of what the diff obviously does, praise, or the same problem twice.`;
 
@@ -99,15 +119,16 @@ ${ctx.prNumber ? `Pull request #${ctx.prNumber} by ${ctx.author}: ${ctx.title}` 
 Branch: ${ctx.headRef} → ${ctx.baseRef}
 
 PR description:
-${body}`;
+${body}${ctx.commits?.trim() ? `\n\nCommit messages:\n${ctx.commits.trim()}` : ''}`;
 }
 
 function standardsBlock(ctx: PromptContext): string {
   if (!ctx.standards.length) {
     return `Repository standards: none found (no AGENTS.md, CLAUDE.md, .cursor/rules, CONTRIBUTING.md, bsconfig.json or bslint.json). Use widely accepted Roku/BrightScript practice; do not invent house rules.`;
   }
+  const scope = (p: string) => (/(^|\/)(AGENTS|CLAUDE)\.md$/.test(p) && p.includes('/') ? ` (applies to files under ${p.slice(0, p.lastIndexOf('/'))}/)` : '');
   return `Repository standards (read from the checkout; hold the change to these and name the rule when you cite one):
-${ctx.standards.map((f) => `### ${f.path}\n${f.text}`).join('\n\n')}`;
+${ctx.standards.map((f) => `### ${f.path}${scope(f.path)}\n${f.text}`).join('\n\n')}`;
 }
 
 function teamBlock(ctx: PromptContext): string {
@@ -129,7 +150,7 @@ ${ctx.inventory}${notes}
 
 --- DIFF ---
 ${ctx.diff}
---- END DIFF ---${filesBlock(ctx)}`;
+--- END DIFF ---${filesBlock(ctx)}${ctx.longFunctionsBlock ? `\n\n${ctx.longFunctionsBlock}` : ''}`;
 }
 
 function filesBlock(ctx: PromptContext): string {
@@ -155,18 +176,29 @@ ${ctx.ciBlock ? `\n${ctx.ciBlock}\n` : ''}${ctx.dismissedBlock ? `\n${ctx.dismis
 ${READ_ONLY}`;
 }
 
-export function reviewerPrompt(ctx: PromptContext, lens: LensId): string {
+/** Still-open findings of the previous review, for reviewers: code written to satisfy one is new code. */
+function previousBlock(previous: PreviousFinding[]): string {
+  if (!previous.length) return '';
+  return `
+
+Still-open findings from the previous review of this PR:
+${previous.map((f) => `- ${f.id}: ${f.title}${f.file ? ` (${f.file}${f.line ? `:${f.line}` : ''})` : ''}`).join('\n')}
+Code written since to satisfy one of these is new code: review it as such, including what it now lets through. A fix is not proof; the judge rules on the findings themselves.`;
+}
+
+export function reviewerPrompt(ctx: PromptContext, lens: LensId, previous: PreviousFinding[] = []): string {
+  const scripts = (lens === 'correctness' || lens === 'security') && SCRIPT_FILE.test(ctx.inventory) ? `\n${SCRIPT_CHECKS}` : '';
   return `${sharedContext(ctx)}
 
 === YOUR TASK ===
 You are an expert Roku (BrightScript / SceneGraph) code reviewer. Review the pull request above and report actionable findings only.
 
-${LENSES[lens].brief}
+${LENSES[lens].brief}${scripts}
 Your lens says what to hunt for, not what you may report: if you notice something serious outside it, report it anyway.
 
 ${FOCUS}
 
-${ALWAYS_CHECK}
+${ALWAYS_CHECK}${previousBlock(previous)}
 
 Do not guess about runtime behaviour. If a problem depends on timing, threads, rendering, focus, playback or memory over time and you cannot prove it from the code, still report it, but say exactly what would confirm it on a device in "deviceCheck".
 
@@ -205,7 +237,16 @@ You are a senior Roku engineer acting as the judge over three independent AI cod
 
 Your job is to verify, not to review the PR again. Each finding carries "evidence": the code its reviewer quoted. Rule from that evidence, the diff and the changed files first. Open other files only when they do not settle it: a finding with no or partial evidence, or one whose truth depends on code outside the quote (a caller that may already validate, a helper that may handle invalid, an observer that may be unobserved elsewhere). Most false positives come from exactly that, so check those before ruling real. Do not hunt for new issues; add one only if you meet a serious problem while verifying.
 Read the code around what you verify, not only the quoted lines:
-- A code comment that documents a deliberate choice is the author's reasoning. Weigh it; if you still keep the finding, its comment must address that reasoning instead of ignoring it.
+- A code comment is intent, not proof. When it claims a reader or callee behaves a certain way, open that code before relying on it. If you still keep the finding, its comment must address the author's reasoning instead of ignoring it.
+- Before ruling on "X defines Y" or "a later suite does Z", grep for it.
+- Rule a test-strength finding "fixed" only when you can name, for each case and each sibling case with the same pattern, the production mutation that now fails it.
+- Before dismissing a test-strength finding as fine or "nice to have", name the production mutation (a deleted branch, an inverted condition, a wrong value) that the test as written would catch. If you cannot name one, the finding is real.
+- "Only a developer runs it", "local input" or "low impact" lowers severity; it does not make a real defect not worth acting on. Keep it, at minor or info.
+- Order-dependent or leaking tests are defects even when today's order passes.
+- A repository convention applies whatever the measured headroom.
+- A finding that contradicts a claim in the PR description or a commit message is not harmless: the claim is wrong.
+- When several defects were merged into one finding, rule each separately; keep the real ones.
+- When a fix lands for a finding, re-verify the premise the fix relies on, and flag any per-call callFunc rendezvous it adds.
 - When the same flaw applies to a sibling field, branch or path, cover them in the same finding instead of only the one quoted.
 - When a finding depends on who sends, emits or calls something ("another task could send this event", "a caller could pass invalid"), search the repo for those senders or callers before ruling. Do not keep a finding as unsettled when a search would settle it.
 - Before dismissing a finding with an ordering argument ("X can only happen after Y"), check the other orders too: the reverse sequence, and any other event, including from another feature or module, that reaches the same state. Dismiss only when every order is safe.
@@ -213,7 +254,7 @@ Read the code around what you verify, not only the quoted lines:
 
 No speculation. For each finding decide:
 - "verdict": "real" when the code proves it, "dismissed" when the code disproves it or it is not worth acting on (say why).
-- "needsDevice": true when it is plausible but its truth depends on runtime behaviour you cannot prove by reading code (threads and rendezvous, races and timing, rendering and layout, focus and key handling, playback state, memory growth, real API responses). A needsDevice finding is not reported as fact until a device run confirms it, so set it instead of guessing. Give "deviceCheck": the exact behaviour to observe and what evidence settles it (e.g. a console print to add and the value expected, a key sequence and the screen expected).
+- "needsDevice": true only when the code alone cannot settle it: it is plausible but its truth depends on runtime behaviour you cannot prove by reading code (threads and rendezvous, races and timing, rendering and layout, focus and key handling, playback state, memory growth, real API responses). A needsDevice finding is not reported as fact until a device run confirms it, so set it instead of guessing. When the value or path can be traced in the code (a default, an assignment, a constant), trace it and rule instead. Give "deviceCheck": the exact behaviour to observe and what evidence settles it (e.g. a console print to add and the value expected, a key sequence and the screen expected).
   Only set needsDevice when a device run of THIS PR can settle it. If the code that would trigger it is not wired up yet (a feature not registered, an event nothing emits, a later part of the work), it cannot be checked on a device now: keep it real, needsDevice false, severity "info", and word the comment as a question for the later part.
 - "tests": for a needsDevice finding only, the test files of THIS PR that exercise it (from the list below), so a device run can execute them. Leave it empty when none does. Never ask for or plan new tests here; when a missing test matters, say so in the finding's comment instead.
 - "confidence": 0 to 1, how sure you are after reading the code. 0.9+ only when you verified it.

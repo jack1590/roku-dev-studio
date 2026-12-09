@@ -1965,11 +1965,12 @@ const REVIEW_TOOLS: Tool[] = [
     description: [
       'The finished review: `summary`, the overall comment `reviewBody`, `counts`, `headSha`, the JIRA ticket it was checked against, the `ci` checks it read, files skipped as too large or generated, lenses lost (an incomplete review), and `findings[]`. A local review also has `base`, `baseNotes`, `pullRequest` when the branch has an open PR, and `descriptionSource`: whose description the judge read (`pr`, `draft` from review_start, or `none`).',
       'Each finding has an `id`, `status` (issue = verified problem; needs-device = needs a device to confirm; noted = minor/hedged, below the counting floors; dismissed = judged not real), `severity`, `confidence` (0-1), `file`/`line`, `detail`, and `comment`: the draft GitHub comment exactly as it would post (including edits made in Dev Studio).',
-      '`postable` findings can be posted with `review_post` (PR reviews only). Show the user the findings and drafts and post only what they approve, passing this `headSha` and `finishedAt`.'
+      '`postable` findings can be posted with `review_post` (PR reviews only). Show the user the findings and drafts and post only what they approve, passing this `headSha` and `finishedAt`.',
+      'Before a push, treat `noted` findings as a checklist to read, not as clean. `incremental` means only new commits were reviewed (`partial`: no agent ran at all); `lastFullSha` is the head of the newest full pass, so code committed after it was never fully reviewed. Pass `headSha` to read the saved review of an earlier head (see `shas` in review_list).'
     ],
     inputSchema: {
       type: 'object',
-      properties: { jobId: { type: 'string' } },
+      properties: { jobId: { type: 'string' }, headSha: { type: 'string', description: 'Optional: a full commit sha with a saved review, instead of the latest.' } },
       required: ['jobId'],
       additionalProperties: false
     },
@@ -1996,6 +1997,7 @@ const REVIEW_TOOLS: Tool[] = [
         skippedFiles: { type: 'array', items: { type: 'string' } },
         ticket: { type: 'string' },
         incremental: { type: 'object', additionalProperties: true },
+        lastFullSha: { type: 'string' },
         descriptionSource: { type: 'string', enum: ['pr', 'draft', 'none'] },
         findings: { type: 'array', items: FINDING_SCHEMA }
       },
@@ -2040,7 +2042,7 @@ const REVIEW_TOOLS: Tool[] = [
   {
     name: 'review_list',
     title: 'List PR reviews',
-    description: 'Saved and in-progress PR reviews (optionally of one `projectId`), each with its `jobId`, status, counts and how many drafted comments are posted. Local branch reviews are not listed.',
+    description: 'Saved and in-progress PR reviews (optionally of one `projectId`), each with its `jobId`, status, counts, how many drafted comments are posted, and `shas`: every head with a saved review (read one with review_get `headSha`). Local branch reviews are not listed.',
     inputSchema: {
       type: 'object',
       properties: { projectId: { type: 'string' } },

@@ -15,7 +15,7 @@
  */
 
 import { agentBackendFor } from './claude-code';
-import { budgetDiff, ciPromptBlock, countFindings, discussionPromptBlock, dismissalPromptBlock, fetchCi, fetchDiscussion, fileInventory, lookupTicket, prepareLocalCheckout, readChangedFiles, readStandards, removeLocalCheckout, runReview, TEST_FILE, ticketPromptBlock, type ReviewResult } from 'roku-dev-studio-review';
+import { budgetDiff, ciPromptBlock, countFindings, isTestPath, discussionPromptBlock, dismissalPromptBlock, fetchCi, fetchDiscussion, fileInventory, lookupTicket, prepareLocalCheckout, readChangedFiles, readStandards, removeLocalCheckout, runReview, TEST_FILE, ticketPromptBlock, type ReviewResult } from 'roku-dev-studio-review';
 import { encodeJobId, LOCAL_HISTORY, LOCAL_REVIEW_VERSION, olderLocalResults, parseGitHubRemote, prOnlyOpen, readDraft, resolveProject, reusableLocalReview, reviewDescription, reviewSince } from '../../shared/review-mcp';
 import { getProjectRecord, listProjectRecords } from '../ipc/project-handlers';
 import * as tokenStore from '../project-token-store';
@@ -117,12 +117,25 @@ export async function startLocalReview(input: { path: string; base?: string; pro
   return { success: true, jobId, summary: { ...job } };
 }
 
-/** The local review's live state, and its result once saved. */
-export function getLocalReview(projectId: string, repo: string, branch: string): { summary: LocalSummary; result?: ReviewResult; base?: string; baseNotes?: string[]; pullRequest?: number } | null {
+/** The newest saved local result at `headSha` from history/, or null. */
+function readLocalAt(projectId: string, repo: string, branch: string, headSha: string): StoredLocal | null {
+  if (!/^[0-9a-f]{40}$/.test(headSha)) return null;
+  try {
+    const dir = historyDir(projectId, repo, branch);
+    const name = (fs.readdirSync(dir) as string[]).filter((n) => n.endsWith(`-${headSha}.json`)).sort((a, b) => parseInt(b, 10) - parseInt(a, 10))[0];
+    return name ? (JSON.parse(fs.readFileSync(path.join(dir, name), 'utf-8')) as StoredLocal) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The local review's live state, and its result once saved (the latest, or the one at `headSha`). */
+export function getLocalReview(projectId: string, repo: string, branch: string, headSha?: string): { summary: LocalSummary; result?: ReviewResult; base?: string; baseNotes?: string[]; pullRequest?: number } | null {
   const jobId = encodeJobId({ kind: 'local', projectId, repo, branch });
   const job = jobs.get(jobId);
-  if (job && job.status !== 'done') return { summary: { ...job } };
-  const stored = readStoredLocal(projectId, repo, branch);
+  if (job && job.status !== 'done' && !headSha) return { summary: { ...job } };
+  const latest = readStoredLocal(projectId, repo, branch);
+  const stored = headSha && latest?.result.headSha !== headSha ? readLocalAt(projectId, repo, branch, headSha) : latest;
   if (!stored) return null;
   const r = stored.result;
   return { summary: { jobId, projectId, repo, branch, base: stored.base, status: 'done', headSha: r.headSha, counts: r.counts, finishedAt: r.finishedAt, lostLenses: r.lostLenses }, result: r, base: stored.base, baseNotes: stored.baseNotes, pullRequest: stored.pullRequest };
@@ -170,7 +183,9 @@ async function executeLocal(job: LocalSummary, checkoutPath: string, base: strin
     const full = budgetDiff(checkout.diff);
     const branchFiles = full.files.map((f) => f.path);
     const described = reviewDescription(pr, draft);
-    const incremental = sinceSha !== undefined && checkout.sinceDiff !== undefined && previous ? { sinceSha, diff: budgetDiff(checkout.sinceDiff) } : undefined;
+    const since = sinceSha !== undefined && checkout.sinceDiff !== undefined && previous ? budgetDiff(checkout.sinceDiff) : undefined;
+    // New commits that only touch tests get a full pass: a test's strength depends on code they did not touch.
+    const incremental = since && !(since.files.length && since.files.every((f) => isTestPath(f.path))) ? { sinceSha: sinceSha!, diff: since } : undefined;
     const budgeted = incremental?.diff ?? full;
     const changedFiles = budgeted.files.map((f) => f.path);
     // The PR's review keeps its own history: what it left open on the same base is re-checked here too, so this gate sees it.
@@ -195,12 +210,12 @@ async function executeLocal(job: LocalSummary, checkoutPath: string, base: strin
         agents: [],
         usage: undefined,
         device: undefined,
-        incremental: { sinceSha: sinceSha!, carried: openBefore.length, rechecked: 0 },
+        incremental: { sinceSha: sinceSha!, carried: openBefore.length, rechecked: 0, partial: true },
       });
       return;
     }
 
-    const standards = await readStandards(checkout.worktree);
+    const standards = await readStandards(checkout.worktree, branchFiles);
     const files = await readChangedFiles(checkout.worktree, changedFiles);
     update({ detail: pr ? 'reading CI checks, the JIRA ticket and the PR discussion' : 'reading the JIRA ticket' });
     const [ticket, ci, discussion] = await Promise.all([
@@ -235,6 +250,7 @@ async function executeLocal(job: LocalSummary, checkoutPath: string, base: strin
         instructions: project.reviewInstructions ?? '',
         ...(incremental ? { sinceSha: incremental.sinceSha } : {}),
         ...(files.length ? { files } : {}),
+        commits: checkout.commits,
         ...(ci ? { ciBlock: ciPromptBlock(ci) } : {}),
         ticketBlock: ticketPromptBlock(ticket),
         dismissedBlock: dismissalPromptBlock(dismissals),
@@ -251,7 +267,7 @@ async function executeLocal(job: LocalSummary, checkoutPath: string, base: strin
       dismissals,
       ...(discussion ? { discussion } : {}),
       ...(incremental
-        ? { previous: { sinceSha: incremental.sinceSha, recheck: openBefore, carry: [], prFiles: branchFiles } }
+        ? { previous: { sinceSha: incremental.sinceSha, recheck: openBefore, carry: [], prFiles: branchFiles, lastFullSha: previous?.result.lastFullSha } }
         : openBefore.length
           ? { recheck: openBefore }
           : {}),
@@ -272,7 +288,7 @@ function save(job: LocalSummary, base: string, about: Pick<StoredLocal, 'baseNot
   try {
     const history = historyDir(job.projectId, job.repo, job.branch);
     fs.mkdirSync(history, { recursive: true });
-    fs.writeFileSync(path.join(history, `${result.finishedAt}.json`), JSON.stringify(stored), 'utf-8');
+    fs.writeFileSync(path.join(history, `${result.finishedAt}-${result.headSha}.json`), JSON.stringify(stored), 'utf-8');
     for (const old of olderLocalResults(fs.readdirSync(history), LOCAL_HISTORY)) fs.rmSync(path.join(history, old), { force: true });
   } catch (err) {
     mainWarn(`[reviews] could not keep the earlier local result of ${job.repo}@${job.branch}: ${err instanceof Error ? err.message : String(err)}`);
