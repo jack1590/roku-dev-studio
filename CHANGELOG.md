@@ -8,6 +8,17 @@ entries up to 1.3.0 are upstream's, and their links point there.
 
 ## [Unreleased]
 
+## [1.11.0]
+
+### Added
+- **Claude Opus 5.6 and Claude Sonnet 5.6** in the review model pickers for the Claude Code engine.
+
+### Changed
+- **Use recommended** picks Sonnet 5.6 for the correctness and Roku reviewers, and Opus 5.6 for the judge and the fix writer. Models already saved in a project do not change. With the Cursor engine, 5.5 stays the pick until Cursor lists 5.6.
+
+### Fixed
+- **Estimated review prices use current Claude list prices per version.** Every Opus was priced at $15 / $75 per 1M tokens, so Opus estimates came out three to four times too high. Sonnet 5.x and Haiku 5.5 were also too high.
+
 ## [1.10.0]
 
 ### Added
@@ -322,7 +333,8 @@ First release of this fork. **Moving from an upstream build is a one-time manual
 ### Added
 - Initial public release: Remote Control, Device Discovery, Sideload, RALE / App Connector, Network Inspector, Action Scripts, MCP server for AI agents, and the `rds` CLI.
 
-[Unreleased]: https://github.com/jack1590/roku-dev-studio/compare/v1.10.0...HEAD
+[Unreleased]: https://github.com/jack1590/roku-dev-studio/compare/v1.11.0...HEAD
+[1.11.0]: https://github.com/jack1590/roku-dev-studio/compare/v1.10.0...v1.11.0
 [1.10.0]: https://github.com/jack1590/roku-dev-studio/compare/v1.9.0...v1.10.0
 [1.9.0]: https://github.com/jack1590/roku-dev-studio/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/jack1590/roku-dev-studio/compare/v1.7.2...v1.8.0

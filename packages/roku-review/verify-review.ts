@@ -91,8 +91,14 @@ assert.equal(adfToText({ type: 'doc', content: [
   { type: 'bulletList', content: [{ type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'set the proxy', marks: [{ type: 'link', attrs: { href: 'https://figma.com/x' } }] }] }] }] },
 ] }).trim(), 'Given a QA deep link\n\n- set the proxy (https://figma.com/x)');
 
-// Price estimate: claude-sonnet at $3 in / $15 out per 1M; unknown models give null.
-assert.equal(Math.round(estimateCents('claude-sonnet-5-5', { input: 1_000_000, output: 100_000, cacheRead: 0, cacheWrite: 0 })!), 450);
+// Price estimate, list price per 1M: the version-specific rows must win over the family rows; unknown models give null.
+for (const [model, cents] of [
+  ['claude-opus-5-6', 620], ['claude-opus-5-5', 620], ['claude-opus-5', 800], ['claude-opus-4-8', 800],
+  ['claude-sonnet-5-6', 310], ['claude-sonnet-5', 320], ['claude-sonnet-4-6', 480],
+  ['claude-haiku-5-5', 16], ['claude-haiku-4-5', 160],
+] as const) {
+  assert.equal(Math.round(estimateCents(model, { input: 1_000_000, output: 100_000, cacheRead: 1_000_000, cacheWrite: 0 })!), cents, model);
+}
 assert.equal(estimateCents('composer-9', { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }), null);
 
 async function buildChecks(): Promise<void> {
