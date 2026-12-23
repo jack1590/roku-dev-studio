@@ -14,10 +14,10 @@ entries up to 1.3.0 are upstream's, and their links point there.
 - **Claude Opus 5.6 and Claude Sonnet 5.6** in the review model pickers for the Claude Code engine.
 
 ### Changed
-- **Use recommended** picks Sonnet 5.6 for the correctness and Roku reviewers, and Opus 5.6 for the judge and the fix writer. Models already saved in a project do not change. With the Cursor engine, 5.5 stays the pick until Cursor lists 5.6.
+- **Use recommended** picks Sonnet 5.6 for the correctness and Roku reviewers, and Opus 5.6 for the judge and the fix writer. Models already saved in a project do not change. With the Cursor engine, 5.5 stays the pick until Cursor lists 5.6. Opus 5.6 needs 30-day data retention: an account under zero data retention must pick Opus 5.5 by hand.
 
 ### Fixed
-- **Estimated review prices use current Claude list prices per version.** Every Opus was priced at $15 / $75 per 1M tokens, so Opus estimates came out three to four times too high. Sonnet 5.x and Haiku 5.5 were also too high.
+- **Estimated review prices use current Claude list prices per version.** Every Opus was priced at $15 / $75 per 1M tokens, so Opus estimates came out at least three times too high. Sonnet 5.x and Haiku 5.5 were also too high.
 
 ## [1.10.0]
 
