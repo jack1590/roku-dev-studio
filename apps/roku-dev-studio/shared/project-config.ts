@@ -190,6 +190,8 @@ export type ReviewEngine = 'cursor' | 'claude';
 
 /** Models Claude Code can run, newest first. Full ids: short aliases (sonnet, opus) resolve to older models. */
 export const CLAUDE_MODELS: { id: string; label: string }[] = [
+  { id: 'claude-opus-5-6', label: 'Claude Opus 5.6' },
+  { id: 'claude-sonnet-5-6', label: 'Claude Sonnet 5.6' },
   { id: 'claude-opus-5-5', label: 'Claude Opus 5.5' },
   { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5' },
   { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5' },
@@ -200,21 +202,21 @@ export const CLAUDE_MODELS: { id: string; label: string }[] = [
 
 /** Claude Code engine: same roles, Claude models only. */
 export const RECOMMENDED_CLAUDE_MODELS: Record<ModelSlotId, string[]> = {
-  reviewer1: ['claude-sonnet-5-5', 'claude-sonnet-5'],
+  reviewer1: ['claude-sonnet-5-6', 'claude-sonnet-5-5', 'claude-sonnet-5'],
   reviewer2: ['claude-haiku-5-5', 'claude-haiku-4-5'],
-  reviewer3: ['claude-sonnet-5-5', 'claude-sonnet-5'],
-  judge: ['claude-opus-5-5', 'claude-opus-5'],
-  fixer: ['claude-opus-5-5', 'claude-opus-5'],
+  reviewer3: ['claude-sonnet-5-6', 'claude-sonnet-5-5', 'claude-sonnet-5'],
+  judge: ['claude-opus-5-6', 'claude-opus-5-5', 'claude-opus-5'],
+  fixer: ['claude-opus-5-6', 'claude-opus-5-5', 'claude-opus-5'],
   builder: [],
 };
 
 export const RECOMMENDED_MODELS: Record<ModelSlotId, string[]> = {
   // Correctness lens: gpt-5.5 raised nothing in 25 of 40 reviews; Sonnet finds far more.
-  reviewer1: ['claude-sonnet-5-5', 'claude-sonnet-5', 'gpt-5.5', 'gpt-5.4'],
+  reviewer1: ['claude-sonnet-5-6', 'claude-sonnet-5-5', 'claude-sonnet-5', 'gpt-5.5', 'gpt-5.4'],
   reviewer2: ['composer-2.5', 'composer-2', 'gemini-3.1-pro'],
-  reviewer3: ['claude-sonnet-5-5', 'claude-sonnet-5', 'claude-sonnet-4-6'],
-  judge: ['claude-opus-5-5', 'claude-opus-5', 'claude-opus-4-8'],
-  fixer: ['claude-opus-5-5', 'claude-opus-5', 'claude-opus-4-8'],
+  reviewer3: ['claude-sonnet-5-6', 'claude-sonnet-5-5', 'claude-sonnet-5', 'claude-sonnet-4-6'],
+  judge: ['claude-opus-5-6', 'claude-opus-5-5', 'claude-opus-5', 'claude-opus-4-8'],
+  fixer: ['claude-opus-5-6', 'claude-opus-5-5', 'claude-opus-5', 'claude-opus-4-8'],
   builder: [],
 };
 
